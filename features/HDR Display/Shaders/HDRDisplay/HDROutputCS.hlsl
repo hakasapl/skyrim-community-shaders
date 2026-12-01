@@ -50,37 +50,34 @@ cbuffer PerFrame : register(b0)
 			scene.xyz = sceneIsLinear ? outputColor : TransferFunctions::LinearToSignedGamma22(outputColor);
 		}
 
+		// Scene colour space here: BT.2020 when Post Processing tonemapped, BT.709 otherwise.
+		// Linear Lighting and Post Processing output linear light (1.0 = paper white); without
+		// them ISHDR output is gamma 2.2-encoded.
 		float3 compositedColorLinear;
 
-		if (sceneIsLinear) {
-			float3 sceneLinear = max(0.0, scene.rgb);
-			if (skipUI) {
-				compositedColorLinear = sceneLinear;
-			} else {
-				float3 uiLinear = TransferFunctions::Gamma22ToLinear(max(0.0, ui.rgb));
-				if (!isMainLoading) {  // UI and scene can't be separated in main menu or loading screen
-					// scale UI brightness (multiplier based on paperWhite)
-					uiLinear *= uiBrightness;
-				}
-				if (postProcessOutput) {
-					compositedColorLinear = Color::BT709ToBT2020(uiLinear) + sceneLinear * (1.0 - ui.a);
-				} else {
-					compositedColorLinear = uiLinear + sceneLinear * (1.0 - ui.a);
-				}
-			}
+		bool hasUI = !skipUI && (ui.a > 0.0 || any(ui.rgb > 0.0));
+		if (!hasUI) {
+			compositedColorLinear = sceneIsLinear ? max(0.0, scene.rgb) : TransferFunctions::SignedGamma22ToLinear(scene.rgb);
 		} else {
+			// Vanilla UI and ImGui are premultiplied gamma 2.2 BT.709, authored for the gamma-space
+			// blend SDR output performs. Blend there for every scene encoding: a linear-light blend
+			// lets several times more scene through translucent panels and AA edges, washing the
+			// UI out. Signed gamma keeps HDR highlights and out-of-709 scene colours intact.
 			float3 sceneGamma22 = scene.rgb;
-			float3 compositedColorGamma22;
-			if (skipUI) {
-				compositedColorGamma22 = sceneGamma22;
-			} else {
-				float3 uiGamma22 = ui.rgb;
-				if (!isMainLoading) {  // UI and scene can't be separated in main menu or loading screen
-					// scale UI brightness (multiplier based on paperWhite)
-					float3 uiLinear = TransferFunctions::Gamma22ToLinear(max(0, uiGamma22));
-					uiLinear *= uiBrightness;
-					uiGamma22 = TransferFunctions::LinearToGamma22(uiLinear);
-				}
+			if (sceneIsLinear) {
+				float3 sceneLinear = max(0.0, scene.rgb);
+				if (postProcessOutput)
+					sceneLinear = Color::BT2020ToBT709(sceneLinear);
+				sceneGamma22 = TransferFunctions::LinearToSignedGamma22(sceneLinear);
+			}
+
+			float3 uiGamma22 = max(0.0, ui.rgb);
+			if (!isMainLoading) {  // UI and scene can't be separated in main menu or loading screen
+				// scale UI brightness (multiplier based on paperWhite)
+				float3 uiLinear = TransferFunctions::Gamma22ToLinear(uiGamma22);
+				uiLinear *= uiBrightness;
+				uiGamma22 = TransferFunctions::LinearToGamma22(uiLinear);
+			}
 #if 0
             if (fgTweenMenuMidAlphaBoost > 0.5 && ui.a > 1e-3) {
                 float midBand = smoothstep(0.3, 0.35, ui.a) * (1.0 - smoothstep(0.55, 0.6, ui.a));
@@ -89,11 +86,10 @@ cbuffer PerFrame : register(b0)
             }
 #endif
 
-				compositedColorGamma22 = uiGamma22 + sceneGamma22 * (1.0 - ui.a);
-			}
-
-			// Non-LL path: ISHDR output is gamma 2.2-encoded at this stage.
+			float3 compositedColorGamma22 = uiGamma22 + sceneGamma22 * (1.0 - ui.a);
 			compositedColorLinear = TransferFunctions::SignedGamma22ToLinear(compositedColorGamma22);
+			if (postProcessOutput)
+				compositedColorLinear = Color::BT709ToBT2020(compositedColorLinear);
 		}
 
 		if (previewSDR > 0.5) {
